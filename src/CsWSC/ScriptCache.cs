@@ -92,28 +92,37 @@ internal static class ScriptCache {
 	/// 別のビルドの CsWSC (VS Code 拡張と開発中のビルドなど) が並行して使われていると、互いのキャッシュを作り直し続けてしまうためです。
 	/// </remarks>
 	public static IReadOnlyList<(string Main, string CachePath, bool OtherBuild)> FindStale( string directory ) {
-		var entries = new List<(string Main, string Dll, bool OtherBuild)>();
+		var entries = new List<(string Main, string Dll, bool OtherBuild, bool MainChanged)>();
 		try {
 			foreach( var deps in Directory.EnumerateFiles( directory, "*.deps" ) ) {
 				var dll = Path.ChangeExtension( deps, ".dll" );
-				string? main, build;
+				string[]? main;
+				string? build;
 				try {
 					var lines = File.ReadAllLines( deps ).Select( l => l.Split( '\t' ) ).ToList();
-					main = lines.FirstOrDefault( f => f is [MainKind, _, _, _] )?[1];
+					main = lines.FirstOrDefault( f => f is [MainKind, _, _, _] );
 					build = lines.FirstOrDefault( f => f is [BuildKind, _, _, _] )?[1]; // ビルドを記録していない古い形式も別のビルド扱い
 				} catch( IOException ) { continue; } catch( UnauthorizedAccessException ) { continue; }
 				if( main != null && File.Exists( dll ) ) {
-					entries.Add( (main, dll, build != Build) );
+					// 本体が書き換わったもの (保存した後) も、新しい内容でコンパイルし直す対象にする
+					entries.Add( (main[1], dll, build != Build, Changed( main )) );
 				}
 			}
 		} catch( IOException ) { } catch( UnauthorizedAccessException ) { }
 
-		var current = entries.Where( e => !e.OtherBuild ).Select( e => e.Main ).ToHashSet( StringComparer.OrdinalIgnoreCase );
-		return [.. entries.Where( e => e.OtherBuild ? !current.Contains( e.Main ) : !IsFresh( e.Dll ) )
+		var current = entries.Where( e => !e.OtherBuild && !e.MainChanged ).Select( e => e.Main ).ToHashSet( StringComparer.OrdinalIgnoreCase );
+		return [.. entries.Where( e => e.OtherBuild ? !current.Contains( e.Main ) : e.MainChanged || !IsFresh( e.Dll ) )
+			.Select( e => (e.Main, e.Dll, e.OtherBuild) )
 			.DistinctBy( e => (e.Main.ToUpperInvariant(), e.OtherBuild ? "" : e.Dll) )];
 	}
 
-	/// <summary>本体を記録しているキャッシュの依存ファイル (#load / #r) のフルパスを返します (変更の監視用)。</summary>
+	/// <summary>.deps の 1 行 (種類, パス, 更新日時, サイズ) のファイルが、記録したときから変わったか (消えたかも含む) を返します。</summary>
+	private static bool Changed( string[] line ) {
+		var info = new FileInfo( line[1] );
+		return !info.Exists || info.LastWriteTimeUtc.Ticks.ToString() != line[2] || info.Length.ToString() != line[3];
+	}
+
+	/// <summary>本体を記録しているキャッシュの本体と依存ファイル (#load / #r) のフルパスを返します (変更の監視用)。</summary>
 	public static IReadOnlySet<string> Dependencies( string directory ) {
 		var files = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		try {
@@ -121,7 +130,7 @@ internal static class ScriptCache {
 				try {
 					var lines = File.ReadAllLines( deps ).Select( l => l.Split( '\t' ) ).ToList();
 					if( lines.Any( f => f is [MainKind, _, _, _] ) ) {
-						files.UnionWith( lines.Where( f => f is [LoadKind or ReferenceKind, _, _, _] ).Select( f => f[1] ) );
+						files.UnionWith( lines.Where( f => f is [MainKind or LoadKind or ReferenceKind, _, _, _] ).Select( f => f[1] ) );
 					}
 				} catch( IOException ) { } catch( UnauthorizedAccessException ) { }
 			}
