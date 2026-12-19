@@ -49,6 +49,7 @@ partial class MainForm {
 		this.flowLayoutPanel1 = new FlowLayoutPanel();
 		this.recompileBar = new ProgressBar();
 		this.recompileTimer = new System.Windows.Forms.Timer( this.components );
+		this.foregroundTimer = new System.Windows.Forms.Timer( this.components );
 		this.settingsMenu.SuspendLayout();
 		this.flowLayoutPanel1.SuspendLayout();
 		this.SuspendLayout();
@@ -243,6 +244,11 @@ partial class MainForm {
 		this.recompileTimer.Interval = 500;
 		this.recompileTimer.Tick += this.RecompileTimer_Tick;
 		//
+		// foregroundTimer
+		//
+		this.foregroundTimer.Interval = 500;
+		this.foregroundTimer.Tick += this.ForegroundTimer_Tick;
+		//
 		// MainForm
 		// 
 		this.AutoScaleDimensions = new SizeF( 7F, 15F );
@@ -288,6 +294,7 @@ partial class MainForm {
 	private FlowLayoutPanel flowLayoutPanel1;
 	private ProgressBar recompileBar;
 	private System.Windows.Forms.Timer recompileTimer;
+	private System.Windows.Forms.Timer foregroundTimer;
 	private ToolStripMenuItem optionsMenuItem;
 	private ToolStripSeparator optionsSeparator;
 	private NotifyIcon trayIcon;

@@ -34,6 +34,10 @@ public partial class MainForm : Form {
 	private readonly HashSet<int> _conditionalHotkeyIds = [];
 	/// <summary>前面の窓の切り替わり (とタイトル変更) を受けるフックです。</summary>
 	private IntPtr _foregroundHook, _nameChangeHook;
+	/// <summary>対象アプリ限定のグローバルホットキー (前面の窓に合わせて登録・解除するもの) があるかどうかです。</summary>
+	private bool _hasConditionalHotkeys;
+	/// <summary>最後に調べた前面の窓とそのタイトル、およびそのときの結果で済ませてよいか (プロセス名が取れ、登録も成功したか) です。</summary>
+	private (IntPtr Hwnd, string Title, bool Settled) _lastForeground;
 	private WinEventProc? _winEventProc; // GC に回収されないよう保持する
 	/// <summary>RegisterHotKey で常時登録したホットキー ID (設定のホットキーと対象アプリなしのランチャー。解除用。Pause は別に解除する。対象アプリ限定の分は _conditionalHotkeyIds) です。</summary>
 	private readonly List<int> _registeredHotkeyIds = [];
@@ -697,12 +701,15 @@ public partial class MainForm : Form {
 			if( !AddHotkey( HotkeyLauncherBase + i, group.Hotkey ) ) failed.Add( $"{group.Hotkey} ({group.Candidates[0].Name})" );
 		}
 		if( _launcherHotkeyGroups.Any( g => g.Conditional && !g.Hotkey.PassThrough ) ) {
+			_hasConditionalHotkeys = true;
 			_winEventProc ??= OnWinEvent;
 			_foregroundHook = SetWinEventHook( EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT );
 			// タイトルで限定しているときは、同じ窓のタイトル変更 (ブラウザのタブ切り替えなど) も見る
 			if( _launcherHotkeyGroups.Any( g => g.Candidates.Any( c => c.Conditions.Any( x => x.TargetTitle.Trim() != "" ) ) ) )
 				_nameChangeHook = SetWinEventHook( EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _winEventProc, 0, 0, WINEVENT_OUTOFCONTEXT );
 			UpdateConditionalHotkeys();
+			// 後から起動したアプリでは前面が変わったイベントが来ない、または来た時点でタイトルなどが揃っていないことがあるので、定期的にも確かめる
+			foregroundTimer.Start();
 		}
 		return failed;
 	}
@@ -742,18 +749,32 @@ public partial class MainForm : Form {
 		UpdateConditionalHotkeys();
 	}
 
+	/// <summary>前面の窓かタイトルが前回と変わった (または前回は決めきれなかった) ときだけ登録し直します。</summary>
+	private void ForegroundTimer_Tick( object? sender, EventArgs e ) {
+		var hwnd = GetForegroundWindow();
+		var title = CsWSC.Window.FromHandle( hwnd )?.Title ?? "";
+		if( _lastForeground.Settled && _lastForeground.Hwnd == hwnd && _lastForeground.Title == title ) return;
+		UpdateConditionalHotkeys();
+	}
+
 	/// <summary>前面の窓に合わせて、対象アプリ限定のグローバルホットキーを登録・解除します。</summary>
 	private void UpdateConditionalHotkeys() {
-		if( _foregroundHook == IntPtr.Zero ) return;
-		var fg = ForegroundInfo.Of( GetForegroundWindow() );
+		if( !_hasConditionalHotkeys ) return;
+		var hwnd = GetForegroundWindow();
+		var fg = ForegroundInfo.Of( hwnd );
+		// 起動直後などでプロセス名が取れなかったときは、次のタイマーでもう一度調べる
+		bool settled = hwnd == IntPtr.Zero || fg.ProcessName != "";
 		for( int i = 0; i < _launcherHotkeyGroups.Count; i++ ) {
 			var group = _launcherHotkeyGroups[i];
 			if( !group.Conditional || group.Hotkey.PassThrough || !group.Hotkey.TryGetVirtualKey( out var vk ) ) continue;
 			int id = HotkeyLauncherBase + i;
 			bool want = group.Pick( fg ) != null, has = _conditionalHotkeyIds.Contains( id );
-			if( want && !has && RegisterHotKey( Handle, id, group.Hotkey.ModifierFlags | Hotkey.MOD_NOREPEAT, vk ) ) _conditionalHotkeyIds.Add( id );
-			else if( !want && has && UnregisterHotKey( Handle, id ) ) _conditionalHotkeyIds.Remove( id );
+			if( want && !has ) {
+				if( RegisterHotKey( Handle, id, group.Hotkey.ModifierFlags | Hotkey.MOD_NOREPEAT, vk ) ) _conditionalHotkeyIds.Add( id );
+				else settled = false; // 他のアプリが一時的に使っているなどで失敗したら、次のタイマーで再び試す
+			} else if( !want && has && UnregisterHotKey( Handle, id ) ) _conditionalHotkeyIds.Remove( id );
 		}
+		_lastForeground = (hwnd, fg.Title, settled);
 	}
 
 	/// <summary>PassThrough ならキーを横取りしないフックで、そうでなければ RegisterHotKey で登録します。</summary>
@@ -779,6 +800,9 @@ public partial class MainForm : Form {
 			if( hook != IntPtr.Zero ) UnhookWinEvent( hook );
 		}
 		_foregroundHook = _nameChangeHook = IntPtr.Zero;
+		foregroundTimer.Stop();
+		_hasConditionalHotkeys = false;
+		_lastForeground = default;
 		foreach( var id in _conditionalHotkeyIds ) UnregisterHotKey( Handle, id );
 		_conditionalHotkeyIds.Clear();
 	}
